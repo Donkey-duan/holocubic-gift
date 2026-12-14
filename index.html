@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HoloCubic 禮物：上傳照片</title>
+<style>
+  :root {
+    --bg: #14110f; --card: #201b18; --line: #3a312b; --ink: #f4ece6; --mute: #b3a69c;
+    --accent: #f07c8c; --accent-ink: #2a0f14; --ok: #7fd39b; --err: #ff8a7a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+         padding: max(16px, env(safe-area-inset-top)) 16px 48px; }
+  main { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  p.sub { color: var(--mute); margin: 0 0 16px; font-size: 14px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 10px 16px; cursor: pointer;
+           background: #3a312b; color: var(--ink); min-height: 44px; }
+  button.primary { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .status { font-size: 14px; color: var(--mute); }
+  .status b { color: var(--ink); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #6b5f57; margin-right: 6px; }
+  .dot.on { background: var(--ok); }
+  label.pick { display: block; text-align: center; padding: 18px; border: 1.5px dashed var(--line); border-radius: 12px;
+               color: var(--mute); cursor: pointer; }
+  label.pick input { display: none; }
+  .items { display: grid; gap: 14px; margin-top: 14px; }
+  .item { display: grid; grid-template-columns: 150px 1fr; gap: 12px; align-items: start; }
+  .item canvas { width: 150px; height: 150px; border-radius: 10px; background: #000; touch-action: none; cursor: grab; }
+  .item .meta { font-size: 13px; color: var(--mute); display: grid; gap: 8px; }
+  .item input[type=range] { width: 100%; }
+  .bar { height: 6px; background: #3a312b; border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .1s; }
+  .msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
+  ul.list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+  ul.list li { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+               padding: 6px 10px; background: #2a2420; border-radius: 8px; font-size: 14px; }
+  ul.list li button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  input[type=text], input[type=password] { font: inherit; width: 100%; padding: 10px; border-radius: 10px;
+               border: 1px solid var(--line); background: #15110f; color: var(--ink); }
+  .grid2 { display: grid; gap: 8px; }
+  .hint { font-size: 13px; color: var(--mute); }
+  .warn { background: #3a2420; border-color: #6b3a32; }
+  details summary { cursor: pointer; color: var(--mute); }
+</style>
+</head>
+<body>
+<main>
+  <h1>送照片到 HoloCubic</h1>
+  <p class="sub">用藍牙把手機裡的照片放進方塊，方塊會和遠端傳來的表情一起輪播。</p>
+
+  <section id="nobt" class="warn" hidden>
+    <h2>這個瀏覽器不能用藍牙</h2>
+    <p class="hint">iPhone 請安裝免費的「Bluefy – Web BLE Browser」App，再用 Bluefy 開啟這一頁。Android 與電腦請用 Chrome。</p>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content: space-between">
+      <div class="status"><span class="dot" id="dot"></span><b id="state">未連線</b> <span id="info"></span></div>
+      <button class="primary" id="connect">連線方塊</button>
+    </div>
+    <p class="hint" style="margin: 8px 0 0">連線時選擇「HoloCubic Gift」。</p>
+  </section>
+
+  <section>
+    <h2>1. 選照片</h2>
+    <label class="pick">點這裡選照片（可一次選多張）
+      <input type="file" id="files" accept="image/*" multiple>
+    </label>
+    <div class="items" id="items"></div>
+    <div class="row" style="margin-top: 14px">
+      <button class="primary" id="send" disabled>2. 傳送到方塊</button>
+      <span class="status" id="sendState"></span>
+    </div>
+    <p class="hint">拖曳預覽圖調整位置，滑桿放大。方塊顯示 240×240，黑色部分在分光鏡上是透明的。</p>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin: 0">方塊上的照片</h2>
+      <div class="row">
+        <button id="refresh" disabled>重新整理</button>
+        <button id="clear" disabled>全部刪除</button>
+      </div>
+    </div>
+    <ul class="list" id="photos"></ul>
+  </section>
+
+  <section>
+    <details>
+      <summary>設定：WiFi 與遠端表情</summary>
+      <p class="hint">方塊要連上 WiFi 才收得到遠端傳來的表情。密碼只經藍牙送進方塊，不會上傳到任何網站。</p>
+      <div class="grid2">
+        <input type="text" id="ssid" placeholder="WiFi 名稱" autocomplete="off" autocapitalize="off">
+        <input type="password" id="pass" placeholder="WiFi 密碼">
+        <div class="row">
+          <button id="wifi" disabled>設定 WiFi</button>
+          <button id="unpair" disabled>重新配對傳送者</button>
+        </div>
+        <p class="hint">「重新配對傳送者」後，下一個傳 /start 給機器人的人會成為新的傳送者。</p>
+      </div>
+    </details>
+  </section>
+  <p class="hint" id="log"></p>
+</main>
+
+<script>
+'use strict';
+const SVC  = '6b1f0001-3c8e-4a52-9d1e-7f5a2c0e9b10';
+const CTRL = '6b1f0002-3c8e-4a52-9d1e-7f5a2c0e9b10';
+const DATA = '6b1f0003-3c8e-4a52-9d1e-7f5a2c0e9b10';
+const CHUNK = 176;            // payload per write; 180 B in all, fits the smallest iPhone MTU (185)
+const MAX_BYTES = 60 * 1024;  // the cube's buffer is 64 KB
+const REASON = {
+  crc: '傳輸資料損壞，請再傳一次', format: '格式不支援', dim: '尺寸不對', full: '方塊空間已滿',
+  write: '寫入失敗', name: '檔名不合法', size: '檔案太大', seq: '封包遺失', busy: '方塊忙碌中',
+  timeout: '方塊沒有回應', del: '找不到這張照片'
+};
+const $ = id => document.getElementById(id);
+let dev = null, ctrl = null, data = null, waiters = [], items = [], busy = false;
+
+/* ---------------------------------------------------------------- CRC-32 (IEEE, same as zlib) */
+const CRC_T = (() => { const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t; })();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+/* ---------------------------------------------------------------- BLE link */
+function log(t) { $('log').textContent = t; }
+function setConnected(on) {
+  $('dot').classList.toggle('on', on);
+  $('state').textContent = on ? '已連線' : '未連線';
+  $('connect').textContent = on ? '中斷連線' : '連線方塊';
+  for (const id of ['refresh', 'clear', 'wifi', 'unpair']) $(id).disabled = !on;
+  $('send').disabled = !on || !items.length || busy;
+  if (!on) $('info').textContent = '';
+}
+function onNotify(e) {
+  const text = new TextDecoder().decode(e.target.value);
+  const w = waiters.find(w => w.prefixes.some(p => text.startsWith(p)));
+  if (w) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(text); }
+}
+function waitFor(prefixes, ms = 10000) {
+  return new Promise(resolve => {
+    const w = { prefixes, resolve };
+    w.timer = setTimeout(() => { waiters.splice(waiters.indexOf(w), 1); resolve('ERR timeout'); }, ms);
+    waiters.push(w);
+  });
+}
+async function say(text) { await ctrl.writeValueWithResponse(new TextEncoder().encode(text)); }
+async function command(text, prefixes, ms) { const p = waitFor(prefixes, ms); await say(text); return p; }
+
+async function connect() {
+  if (dev && dev.gatt.connected) { dev.gatt.disconnect(); return; }
+  try {
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }, { name: 'HoloCubic Gift' }], optionalServices: [SVC] });
+    dev.addEventListener('gattserverdisconnected', () => { setConnected(false); log('連線已中斷'); });
+    $('state').textContent = '連線中…';
+    const srv = await dev.gatt.connect();
+    const svc = await srv.getPrimaryService(SVC);
+    ctrl = await svc.getCharacteristic(CTRL);
+    data = await svc.getCharacteristic(DATA);
+    await ctrl.startNotifications();
+    ctrl.addEventListener('characteristicvaluechanged', onNotify);
+    setConnected(true);
+    await refreshInfo();
+    await refreshList();
+  } catch (e) { setConnected(false); log('連線失敗：' + e.message); }
+}
+
+async function refreshInfo() {
+  const r = await command('INFO', ['INFO', 'ERR']);
+  const m = Object.fromEntries(r.split(' ').slice(1).map(kv => kv.split('=')));
+  $('info').textContent = r.startsWith('INFO') ?
+    `・${m.photos} 張照片・${m.emoji} 個表情・剩 ${(m.free_kb / 1024).toFixed(1)} MB・${m.clock === 'ok' ? 'WiFi 已連' : 'WiFi 未連'}` : '';
+}
+
+async function refreshList() {
+  const names = [];
+  const done = new Promise(resolve => {
+    const h = e => { const t = new TextDecoder().decode(e.target.value);
+      if (t.startsWith('L ')) names.push(...t.slice(2).split(','));
+      if (t === 'END') { ctrl.removeEventListener('characteristicvaluechanged', h); resolve(); } };
+    ctrl.addEventListener('characteristicvaluechanged', h);
+    setTimeout(() => { ctrl.removeEventListener('characteristicvaluechanged', h); resolve(); }, 5000);
+  });
+  await say('LIST');
+  await done;
+  const ul = $('photos'); ul.innerHTML = '';
+  if (!names.length) { ul.innerHTML = '<li>還沒有照片</li>'; return; }
+  for (const n of names) {
+    const li = document.createElement('li');
+    li.textContent = n;
+    const b = document.createElement('button'); b.textContent = '刪除';
+    b.onclick = async () => { const r = await command('DEL ' + n, ['OK DEL', 'ERR']); report(r); await refreshList(); await refreshInfo(); };
+    li.appendChild(b); ul.appendChild(li);
+  }
+}
+
+function report(r) {
+  const ok = r.startsWith('OK');
+  const why = ok ? '' : REASON[r.split(' ')[1]] || r;
+  log(ok ? '完成' : '失敗：' + why);
+  return ok ? null : why;
+}
+
+/* ---------------------------------------------------------------- photos: crop to 240x240 JPEG */
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('無法讀取這張圖'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+function draw(it, ctx, size) {
+  const s = Math.min(it.img.naturalWidth, it.img.naturalHeight) / it.zoom;   // source square side
+  const x = Math.max(0, Math.min(it.img.naturalWidth - s, it.cx - s / 2));
+  const y = Math.max(0, Math.min(it.img.naturalHeight - s, it.cy - s / 2));
+  it.cx = x + s / 2; it.cy = y + s / 2;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, size, size);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(it.img, x, y, s, s, 0, 0, size, size);
+}
+async function encode(it) {
+  const c = document.createElement('canvas'); c.width = c.height = 240;
+  draw(it, c.getContext('2d'), 240);
+  for (const q of [0.85, 0.75, 0.65, 0.55]) {
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+    if (blob.size <= MAX_BYTES) return new Uint8Array(await blob.arrayBuffer());
+  }
+  throw new Error('照片壓不到 60 KB');
+}
+function photoName(i) {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return `p${String(d.getFullYear()).slice(2)}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${i}`;
+}
+
+async function addFiles(files) {
+  for (const f of files) {
+    try {
+      const img = await loadImage(f);
+      const it = { img, zoom: 1, cx: img.naturalWidth / 2, cy: img.naturalHeight / 2 };
+      const el = document.createElement('div'); el.className = 'item';
+      el.innerHTML = `<canvas width="300" height="300"></canvas>
+        <div class="meta"><div>${f.name.replace(/[<>&]/g, '')}</div>
+        <label>放大 <input type="range" min="1" max="3" step="0.05" value="1"></label>
+        <div class="bar"><i></i></div><div class="msg"></div>
+        <div><button>移除</button></div></div>`;
+      it.el = el; it.canvas = el.querySelector('canvas'); it.bar = el.querySelector('.bar i'); it.msg = el.querySelector('.msg');
+      const ctx = it.canvas.getContext('2d');
+      const redraw = () => draw(it, ctx, 300);
+      el.querySelector('input').oninput = e => { it.zoom = +e.target.value; redraw(); };
+      el.querySelector('button').onclick = () => { items = items.filter(x => x !== it); el.remove(); setConnected(!!(dev && dev.gatt.connected)); };
+      let drag = null;
+      it.canvas.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY }; it.canvas.setPointerCapture(e.pointerId); };
+      it.canvas.onpointermove = e => {
+        if (!drag) return;
+        const k = Math.min(img.naturalWidth, img.naturalHeight) / it.zoom / it.canvas.clientWidth;
+        it.cx -= (e.clientX - drag.x) * k; it.cy -= (e.clientY - drag.y) * k;
+        drag = { x: e.clientX, y: e.clientY }; redraw();
+      };
+      it.canvas.onpointerup = it.canvas.onpointercancel = () => { drag = null; };
+      redraw();
+      $('items').appendChild(el); items.push(it);
+    } catch (e) { log(f.name + '：' + e.message); }
+  }
+  setConnected(!!(dev && dev.gatt.connected));
+}
+
+/* ---------------------------------------------------------------- upload one photo */
+async function upload(it, name, bytes, withResponse) {
+  const crc = crc32(bytes);
+  const r = await command(`BEGIN ${bytes.length} ${crc.toString(16).padStart(8, '0')} ${name}`, ['READY', 'BUSY', 'ERR']);
+  if (r !== 'READY') return r === 'BUSY' ? 'ERR busy' : r;
+  let failed = false;
+  const result = waitFor(['OK ', 'ERR'], 30000).then(r => { failed = r.startsWith('ERR'); return r; });
+  for (let off = 0; off < bytes.length && !failed; off += CHUNK) {   // stop at the first error
+    const part = bytes.subarray(off, off + CHUNK);
+    const pkt = new Uint8Array(4 + part.length);
+    new DataView(pkt.buffer).setUint32(0, off, true);
+    pkt.set(part, 4);
+    if (withResponse) await data.writeValueWithResponse(pkt);
+    else await data.writeValueWithoutResponse(pkt);
+    it.bar.style.width = Math.round(100 * (off + part.length) / bytes.length) + '%';
+  }
+  return result;
+}
+
+async function sendAll() {
+  busy = true; setConnected(true);
+  let ok = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    it.msg.className = 'msg'; it.msg.textContent = '準備中…';
+    try {
+      const bytes = await encode(it);
+      const name = photoName(i + 1);
+      const t0 = performance.now();
+      let r = await upload(it, name, bytes, false);
+      if (r.startsWith('ERR seq')) r = await upload(it, name, bytes, true);   // slow but safe
+      const why = report(r);
+      it.msg.className = why ? 'msg err' : 'msg ok';
+      it.msg.textContent = why ? '失敗：' + why : `已放上方塊（${(bytes.length / 1024).toFixed(1)} KB，${((performance.now() - t0) / 1000).toFixed(1)} 秒）`;
+      if (!why) ok++;
+    } catch (e) { it.msg.className = 'msg err'; it.msg.textContent = '失敗：' + e.message; }
+    $('sendState').textContent = `${i + 1} / ${items.length}`;
+  }
+  busy = false; setConnected(!!(dev && dev.gatt.connected));
+  $('sendState').textContent = `完成 ${ok} / ${items.length} 張`;
+  if (dev && dev.gatt.connected) { await refreshList(); await refreshInfo(); }
+}
+
+/* ---------------------------------------------------------------- page wiring */
+if (!navigator.bluetooth) { $('nobt').hidden = false; $('connect').disabled = true; }
+$('connect').onclick = connect;
+$('files').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('send').onclick = sendAll;
+$('refresh').onclick = async () => { await refreshList(); await refreshInfo(); };
+$('clear').onclick = async () => {
+  if (!confirm('確定刪除方塊上所有照片？')) return;
+  report(await command('CLEAR', ['OK CLEAR', 'ERR'])); await refreshList(); await refreshInfo();
+};
+$('wifi').onclick = async () => {
+  const s = $('ssid').value.trim(), p = $('pass').value;
+  if (!s) { log('請輸入 WiFi 名稱'); return; }
+  report(await command(`WIFI ${s}\t${p}`, ['OK WIFI', 'ERR']));
+  $('pass').value = '';
+  setTimeout(refreshInfo, 12000);
+};
+$('unpair').onclick = async () => { report(await command('UNPAIR', ['OK UNPAIR', 'ERR'])); await refreshInfo(); };
+setConnected(false);
+</script>
+</body>
+</html>
