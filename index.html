@@ -115,7 +115,15 @@
 const SVC  = '6b1f0001-3c8e-4a52-9d1e-7f5a2c0e9b10';
 const CTRL = '6b1f0002-3c8e-4a52-9d1e-7f5a2c0e9b10';
 const DATA = '6b1f0003-3c8e-4a52-9d1e-7f5a2c0e9b10';
-const CHUNK = 176;            // payload per write; 180 B in all, fits the smallest iPhone MTU (185)
+// Packet size: the cube answers "MTU n" (n = ATT MTU it agreed with the phone), a packet may be n - 3 B,
+// at most 512 B (Web Bluetooth). Without an answer: 180 B, which fits the smallest iPhone MTU (185).
+// Flow control: writes without response are fast but iOS may drop them when its queue is full (the cube
+// answers ERR seq); every WINDOW-th packet is written with response, so at most WINDOW - 1 are in flight.
+// After ERR seq the photo is sent again with a smaller window: 8 -> 2 -> 1 (every packet acknowledged).
+// iPhone + Bluefy, 176 B packets: 2.5 KB/s; PC test with 512 B packets: window 1 6.9 KB/s, window 8 13.9 KB/s.
+let pktMax = 180;
+const WINDOWS = [8, 2, 1];
+let winLevel = 0;
 const MAX_BYTES = 60 * 1024;  // the cube's buffer is 64 KB
 const REASON = {
   crc: '傳輸資料損壞，請再傳一次', format: '格式不支援', dim: '尺寸不對', full: '方塊空間已滿',
@@ -169,6 +177,9 @@ async function connect() {
     await ctrl.startNotifications();
     ctrl.addEventListener('characteristicvaluechanged', onNotify);
     setConnected(true);
+    const m = await command('MTU', ['MTU', 'ERR'], 3000);
+    const mtu = m.startsWith('MTU ') ? parseInt(m.slice(4), 10) : 0;
+    pktMax = mtu > 23 ? Math.min(mtu - 3, 512) : 180;
     await refreshInfo();
     await refreshList();
   } catch (e) { setConnected(false); log('連線失敗：' + e.message); }
@@ -275,18 +286,19 @@ async function addFiles(files) {
 }
 
 /* ---------------------------------------------------------------- upload one photo */
-async function upload(it, name, bytes, withResponse) {
+async function upload(it, name, bytes, win) {
   const crc = crc32(bytes);
   const r = await command(`BEGIN ${bytes.length} ${crc.toString(16).padStart(8, '0')} ${name}`, ['READY', 'BUSY', 'ERR']);
   if (r !== 'READY') return r === 'BUSY' ? 'ERR busy' : r;
   let failed = false;
-  const result = waitFor(['OK ', 'ERR'], 30000).then(r => { failed = r.startsWith('ERR'); return r; });
-  for (let off = 0; off < bytes.length && !failed; off += CHUNK) {   // stop at the first error
-    const part = bytes.subarray(off, off + CHUNK);
+  const chunk = pktMax - 4;
+  const result = waitFor(['OK ', 'ERR'], 20000 + bytes.length).then(r => { failed = r.startsWith('ERR'); return r; });
+  for (let off = 0, k = 0; off < bytes.length && !failed; off += chunk, k++) {   // stop at the first error
+    const part = bytes.subarray(off, off + chunk);
     const pkt = new Uint8Array(4 + part.length);
     new DataView(pkt.buffer).setUint32(0, off, true);
     pkt.set(part, 4);
-    if (withResponse) await data.writeValueWithResponse(pkt);
+    if (k % win === win - 1 || off + chunk >= bytes.length) await data.writeValueWithResponse(pkt);
     else await data.writeValueWithoutResponse(pkt);
     it.bar.style.width = Math.round(100 * (off + part.length) / bytes.length) + '%';
   }
@@ -303,11 +315,15 @@ async function sendAll() {
       const bytes = await encode(it);
       const name = photoName(i + 1);
       const t0 = performance.now();
-      let r = await upload(it, name, bytes, false);
-      if (r.startsWith('ERR seq')) r = await upload(it, name, bytes, true);   // slow but safe
+      let r = await upload(it, name, bytes, WINDOWS[winLevel]);
+      while (r.startsWith('ERR seq') && winLevel < WINDOWS.length - 1) {   // packets dropped: smaller window
+        winLevel++;
+        r = await upload(it, name, bytes, WINDOWS[winLevel]);
+      }
       const why = report(r);
+      const sec = (performance.now() - t0) / 1000;
       it.msg.className = why ? 'msg err' : 'msg ok';
-      it.msg.textContent = why ? '失敗：' + why : `已放上方塊（${(bytes.length / 1024).toFixed(1)} KB，${((performance.now() - t0) / 1000).toFixed(1)} 秒）`;
+      it.msg.textContent = why ? '失敗：' + why : `已放上方塊（${(bytes.length / 1024).toFixed(1)} KB，${sec.toFixed(1)} 秒，${(bytes.length / 1024 / sec).toFixed(1)} KB/s）`;
       if (!why) ok++;
     } catch (e) { it.msg.className = 'msg err'; it.msg.textContent = '失敗：' + e.message; }
     $('sendState').textContent = `${i + 1} / ${items.length}`;
