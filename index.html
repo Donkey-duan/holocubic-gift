@@ -128,7 +128,7 @@ const MAX_BYTES = 60 * 1024;  // the cube's buffer is 64 KB
 const REASON = {
   crc: '傳輸資料損壞，請再傳一次', format: '格式不支援', dim: '尺寸不對', full: '方塊空間已滿',
   write: '寫入失敗', name: '檔名不合法', size: '檔案太大', seq: '封包遺失', busy: '方塊忙碌中',
-  timeout: '方塊沒有回應', del: '找不到這張照片'
+  timeout: '方塊沒有回應', del: '找不到這張照片', link: '藍牙傳送失敗'
 };
 const $ = id => document.getElementById(id);
 let dev = null, ctrl = null, data = null, waiters = [], items = [], busy = false;
@@ -155,11 +155,21 @@ function onNotify(e) {
   if (w) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(text); }
 }
 function waitFor(prefixes, ms = 10000) {
-  return new Promise(resolve => {
-    const w = { prefixes, resolve };
+  let w;
+  const p = new Promise(resolve => {
+    w = { prefixes, resolve };
     w.timer = setTimeout(() => { waiters.splice(waiters.indexOf(w), 1); resolve('ERR timeout'); }, ms);
     waiters.push(w);
   });
+  p.cancel = () => { const i = waiters.indexOf(w); if (i >= 0) { waiters.splice(i, 1); clearTimeout(w.timer); } };
+  return p;
+}
+// Ask before every photo: iOS agrees on the larger MTU some seconds after connecting (K10 log: 23 at
+// connection, 517 within 15 s), so an answer taken at connection time is too small.
+async function linkMtu() {
+  const m = await command('MTU', ['MTU', 'ERR'], 3000);
+  const mtu = m.startsWith('MTU ') ? parseInt(m.slice(4), 10) : 0;
+  pktMax = mtu > 23 ? Math.min(mtu - 3, 512) : 180;
 }
 async function say(text) { await ctrl.writeValueWithResponse(new TextEncoder().encode(text)); }
 async function command(text, prefixes, ms) { const p = waitFor(prefixes, ms); await say(text); return p; }
@@ -177,9 +187,7 @@ async function connect() {
     await ctrl.startNotifications();
     ctrl.addEventListener('characteristicvaluechanged', onNotify);
     setConnected(true);
-    const m = await command('MTU', ['MTU', 'ERR'], 3000);
-    const mtu = m.startsWith('MTU ') ? parseInt(m.slice(4), 10) : 0;
-    pktMax = mtu > 23 ? Math.min(mtu - 3, 512) : 180;
+    await linkMtu();
     await refreshInfo();
     await refreshList();
   } catch (e) { setConnected(false); log('連線失敗：' + e.message); }
@@ -216,7 +224,8 @@ async function refreshList() {
 
 function report(r) {
   const ok = r.startsWith('OK');
-  const why = ok ? '' : REASON[r.split(' ')[1]] || r;
+  const code = r.split(' ')[1];
+  const why = ok ? '' : REASON[code] ? REASON[code] + (code === 'link' ? '（' + r.slice(9) + '）' : '') : r;
   log(ok ? '完成' : '失敗：' + why);
   return ok ? null : why;
 }
@@ -292,15 +301,25 @@ async function upload(it, name, bytes, win) {
   if (r !== 'READY') return r === 'BUSY' ? 'ERR busy' : r;
   let failed = false;
   const chunk = pktMax - 4;
-  const result = waitFor(['OK ', 'ERR'], 20000 + bytes.length).then(r => { failed = r.startsWith('ERR'); return r; });
-  for (let off = 0, k = 0; off < bytes.length && !failed; off += chunk, k++) {   // stop at the first error
-    const part = bytes.subarray(off, off + chunk);
-    const pkt = new Uint8Array(4 + part.length);
-    new DataView(pkt.buffer).setUint32(0, off, true);
-    pkt.set(part, 4);
-    if (k % win === win - 1 || off + chunk >= bytes.length) await data.writeValueWithResponse(pkt);
-    else await data.writeValueWithoutResponse(pkt);
-    it.bar.style.width = Math.round(100 * (off + part.length) / bytes.length) + '%';
+  const result = waitFor(['OK ', 'ERR'], 20000 + bytes.length);
+  result.then(r => { failed = r.startsWith('ERR'); });
+  try {
+    for (let off = 0, k = 0; off < bytes.length && !failed; off += chunk, k++) {   // stop at the first error
+      const part = bytes.subarray(off, off + chunk);
+      const pkt = new Uint8Array(4 + part.length);
+      new DataView(pkt.buffer).setUint32(0, off, true);
+      pkt.set(part, 4);
+      if (k % win === win - 1 || off + chunk >= bytes.length) await data.writeValueWithResponse(pkt);
+      else {
+        try { await data.writeValueWithoutResponse(pkt); }
+        catch (e) { await data.writeValueWithResponse(pkt); }   // the browser refused it (queue full): acknowledged
+      }
+      it.bar.style.width = Math.round(100 * (off + part.length) / bytes.length) + '%';
+    }
+  } catch (e) {
+    result.cancel();
+    try { await say('ABORT'); } catch (e2) { /* link gone */ }
+    return 'ERR link ' + e.message;
   }
   return result;
 }
@@ -314,16 +333,18 @@ async function sendAll() {
     try {
       const bytes = await encode(it);
       const name = photoName(i + 1);
+      it.msg.textContent = '傳送中…';
+      await linkMtu();
       const t0 = performance.now();
       let r = await upload(it, name, bytes, WINDOWS[winLevel]);
-      while (r.startsWith('ERR seq') && winLevel < WINDOWS.length - 1) {   // packets dropped: smaller window
+      while (/^ERR (seq|link|timeout)/.test(r) && winLevel < WINDOWS.length - 1) {   // lost packets: smaller window
         winLevel++;
         r = await upload(it, name, bytes, WINDOWS[winLevel]);
       }
       const why = report(r);
       const sec = (performance.now() - t0) / 1000;
       it.msg.className = why ? 'msg err' : 'msg ok';
-      it.msg.textContent = why ? '失敗：' + why : `已放上方塊（${(bytes.length / 1024).toFixed(1)} KB，${sec.toFixed(1)} 秒，${(bytes.length / 1024 / sec).toFixed(1)} KB/s）`;
+      it.msg.textContent = why ? '失敗：' + why : `已放上方塊（${(bytes.length / 1024).toFixed(1)} KB，${sec.toFixed(1)} 秒，${(bytes.length / 1024 / sec).toFixed(1)} KB/s，封包 ${pktMax} B／每 ${WINDOWS[winLevel]} 包確認）`;
       if (!why) ok++;
     } catch (e) { it.msg.className = 'msg err'; it.msg.textContent = '失敗：' + e.message; }
     $('sendState').textContent = `${i + 1} / ${items.length}`;
